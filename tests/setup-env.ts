@@ -1,0 +1,14 @@
+process.env.NODE_ENV = "test";
+process.env.PORT = "5999";
+process.env.CLIENT_URL = "http://localhost:3000";
+process.env.BETTER_AUTH_URL = "http://localhost:3000";
+process.env.BETTER_AUTH_SECRET = "pizzahub-test-secret-at-least-32-characters";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/pizzahub_test_placeholder";
+process.env.AUTH_JWKS_URL = "";
+process.env.AUTH_COOKIE_DOMAIN = "";
+process.env.BETTER_AUTH_TRUSTED_ORIGINS = "";
+process.env.GOOGLE_CLIENT_ID = "";
+process.env.GOOGLE_CLIENT_SECRET = "";
+process.env.ADMIN_EMAIL = "";
+process.env.ADMIN_PASSWORD = "";
+process.env.ADMIN_NAME = "";
