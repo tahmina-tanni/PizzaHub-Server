@@ -29,6 +29,12 @@ import {
   updateVendorProfile,
   updateVendorProfileSchema,
 } from "../services/vendor-profile.service.js";
+import {
+  cancelPendingCheckoutSchema,
+  cancelPendingCheckoutSession,
+  createVendorCheckoutSession,
+  getVendorSubscriptionDetails,
+} from "../services/subscription.service.js";
 
 export const vendorRouter = Router();
 
@@ -210,6 +216,40 @@ vendorRouter.patch(
       res.status(200).json({
         order: await decideVendorOrder(req.user!.id, String(req.params.id), input.status),
       });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+vendorRouter.get(
+  "/subscription",
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      res.status(200).json(await getVendorSubscriptionDetails(req.user!.id));
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+vendorRouter.post(
+  "/subscription/checkout",
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      res.status(201).json(await createVendorCheckoutSession(req.user!.id));
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+vendorRouter.post(
+  "/subscription/checkout/cancel",
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const input = cancelPendingCheckoutSchema.parse(req.body);
+      res.status(200).json(await cancelPendingCheckoutSession(req.user!.id, input.sessionId));
     } catch (error) {
       next(error);
     }
