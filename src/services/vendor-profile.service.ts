@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppError } from "../lib/errors.js";
 import { UserModel } from "../models/user.model.js";
-import { isPremiumVendor } from "./vendor-limit.service.js";
+import { isPremiumVendor, syncExpiredVendorSubscription } from "./vendor-limit.service.js";
 import { isImgbbImageUrl } from "./media.service.js";
 
 const imageSchema = z
@@ -62,6 +62,7 @@ interface VendorSource {
   location?: string | null;
   image?: string | null;
   role: string;
+  isBlocked?: boolean;
   subscriptionPlan: "free" | "premium";
   subscriptionExpiresAt?: Date | null;
   createdAt?: Date | null;
@@ -81,7 +82,7 @@ function toVendorProfile(user: VendorSource): VendorProfile {
     subscriptionExpiresAt: subscriptionExpiresAt ? subscriptionExpiresAt.toISOString() : null,
     isPremium: isPremiumVendor({
       role: "vendor",
-      isBlocked: false,
+      isBlocked: Boolean(user.isBlocked),
       subscriptionPlan: user.subscriptionPlan,
       subscriptionExpiresAt,
     }),
@@ -90,9 +91,11 @@ function toVendorProfile(user: VendorSource): VendorProfile {
 }
 
 const VENDOR_PROFILE_FIELDS =
-  "name email businessName location image role subscriptionPlan subscriptionExpiresAt createdAt";
+  "name email businessName location image role isBlocked subscriptionPlan subscriptionExpiresAt createdAt";
 
 export async function getVendorProfile(vendorId: string): Promise<VendorProfile> {
+  await syncExpiredVendorSubscription(vendorId);
+
   const vendor = await UserModel.findOne({ _id: vendorId, role: "vendor" })
     .select(VENDOR_PROFILE_FIELDS)
     .lean();

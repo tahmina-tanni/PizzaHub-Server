@@ -9,7 +9,14 @@ import { AppError } from "../lib/errors.js";
 import { MenuItemModel } from "../models/menu-item.model.js";
 import { OrderModel } from "../models/order.model.js";
 import { UserModel } from "../models/user.model.js";
-import { approveMenuItem, setMenuItemStatusByAdmin } from "./vendor-limit.service.js";
+import {
+  approveMenuItem,
+  isPremiumVendor,
+  isSubscriptionExpired,
+  setMenuItemStatusByAdmin,
+  syncExpiredVendorSubscription,
+  syncExpiredVendorSubscriptions,
+} from "./vendor-limit.service.js";
 import {
   serializeVendorMenuItem,
   vendorMenuStatusFilterSchema,
@@ -110,16 +117,45 @@ function assertItemId(itemId: string): void {
 
 async function loadVendorInfo(vendorId: unknown): Promise<AdminMenuVendorInfo | null> {
   const vendor = await UserModel.findById(vendorId)
-    .select("_id name businessName email location isBlocked subscriptionPlan")
+    .select("_id role name businessName email location isBlocked subscriptionPlan subscriptionExpiresAt")
     .lean();
   if (!vendor) return null;
+
+  const now = new Date();
+  let effectivePlan = vendor.subscriptionPlan ?? "free";
+  let effectiveExpiresAt = vendor.subscriptionExpiresAt ?? null;
+  if (
+    isSubscriptionExpired(
+      {
+        role: vendor.role,
+        subscriptionPlan: effectivePlan,
+        subscriptionExpiresAt: effectiveExpiresAt,
+      },
+      now,
+    )
+  ) {
+    const synced = await syncExpiredVendorSubscription(String(vendor._id), now);
+    effectivePlan = synced.subscriptionPlan;
+    effectiveExpiresAt = synced.subscriptionExpiresAt;
+  }
+
+  const isEffectivePremium = isPremiumVendor(
+    {
+      role: vendor.role,
+      isBlocked: Boolean(vendor.isBlocked),
+      subscriptionPlan: effectivePlan,
+      subscriptionExpiresAt: effectiveExpiresAt,
+    },
+    now,
+  );
+
   return {
     id: String(vendor._id),
     name: vendor.businessName ?? vendor.name,
     email: vendor.email,
     location: vendor.location ?? null,
     isBlocked: Boolean(vendor.isBlocked),
-    subscriptionPlan: vendor.subscriptionPlan ?? "free",
+    subscriptionPlan: isEffectivePremium ? "premium" : "free",
   };
 }
 
@@ -131,6 +167,40 @@ export async function listAdminMenuItems(
   if (query.category) filter.category = query.category;
   if (query.search) {
     filter.name = { $regex: escapeRegex(query.search), $options: "i" };
+  }
+
+  const initialItems = await MenuItemModel.find(filter)
+    .select("vendorId")
+    .sort(sortSpec(query.sort))
+    .skip((query.page - 1) * query.limit)
+    .limit(query.limit)
+    .lean();
+
+  const initialVendorIds = [...new Set(initialItems.map((item) => String(item.vendorId)))];
+  if (initialVendorIds.length > 0) {
+    const now = new Date();
+    const candidateVendors = await UserModel.find({
+      _id: { $in: initialVendorIds },
+      subscriptionPlan: "premium",
+      subscriptionExpiresAt: { $ne: null, $lte: now },
+    })
+      .select("_id role subscriptionPlan subscriptionExpiresAt")
+      .lean();
+    const expiredIds = candidateVendors
+      .filter((vendor) =>
+        isSubscriptionExpired(
+          {
+            role: vendor.role,
+            subscriptionPlan: vendor.subscriptionPlan ?? "free",
+            subscriptionExpiresAt: vendor.subscriptionExpiresAt ?? null,
+          },
+          now,
+        ),
+      )
+      .map((vendor) => String(vendor._id));
+    if (expiredIds.length > 0) {
+      await syncExpiredVendorSubscriptions(expiredIds, now);
+    }
   }
 
   const [total, items, all, pending, approved, inactive, rejected] = await Promise.all([
@@ -151,17 +221,29 @@ export async function listAdminMenuItems(
   const vendors =
     vendorIds.length > 0
       ? await UserModel.find({ _id: { $in: vendorIds } })
-          .select("_id name businessName email location isBlocked subscriptionPlan")
+          .select("_id role name businessName email location isBlocked subscriptionPlan subscriptionExpiresAt")
           .lean()
       : [];
   const vendorById = new Map(vendors.map((vendor) => [String(vendor._id), vendor]));
 
   const totalPages = total === 0 ? 0 : Math.ceil(total / query.limit);
+  const now = new Date();
 
   return {
     items: (items as Array<VendorMenuItemSource & { vendorId: unknown }>).map((item) => {
       const vendor = vendorById.get(String(item.vendorId));
       const base = serializeVendorMenuItem(item, vendor?.location ?? null);
+      const isEffectivePremium = vendor
+        ? isPremiumVendor(
+            {
+              role: vendor.role,
+              isBlocked: Boolean(vendor.isBlocked),
+              subscriptionPlan: vendor.subscriptionPlan ?? "free",
+              subscriptionExpiresAt: vendor.subscriptionExpiresAt ?? null,
+            },
+            now,
+          )
+        : false;
       return {
         ...base,
         vendor: vendor
@@ -171,7 +253,7 @@ export async function listAdminMenuItems(
               email: vendor.email,
               location: vendor.location ?? null,
               isBlocked: Boolean(vendor.isBlocked),
-              subscriptionPlan: vendor.subscriptionPlan ?? "free",
+              subscriptionPlan: isEffectivePremium ? "premium" : "free",
             }
           : null,
       };

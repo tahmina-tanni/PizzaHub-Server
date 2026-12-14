@@ -13,7 +13,10 @@ import { MenuItemModel, type MenuItemDocument } from "../models/menu-item.model.
 import { OrderModel } from "../models/order.model.js";
 import { UserModel } from "../models/user.model.js";
 import { imgbbImageUrlSchema } from "./media.service.js";
-import { setMenuItemAvailability } from "./vendor-limit.service.js";
+import {
+  setMenuItemAvailability,
+  syncExpiredVendorSubscription,
+} from "./vendor-limit.service.js";
 
 const objectIdSchema = z
   .string()
@@ -200,6 +203,7 @@ export async function listVendorMenu(
   vendorId: string,
   query: VendorMenuListQuery,
 ): Promise<VendorMenuItemListResult> {
+  await syncExpiredVendorSubscription(vendorId);
   const fallbackLocation = await loadVendorLocation(vendorId);
   const vendorObjectId = new Types.ObjectId(vendorId);
 
@@ -254,6 +258,7 @@ export async function getVendorMenuItem(
   itemId: string,
 ): Promise<VendorMenuItemView> {
   assertItemId(itemId);
+  await syncExpiredVendorSubscription(vendorId);
 
   const [fallbackLocation, item] = await Promise.all([
     loadVendorLocation(vendorId),

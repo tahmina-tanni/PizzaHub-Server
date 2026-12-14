@@ -2,6 +2,10 @@ import type { NextFunction, Request, Response } from "express";
 import { UserModel } from "../models/user.model.js";
 import { AppError } from "../lib/errors.js";
 import { verifyAccessToken } from "../lib/jwt.js";
+import {
+  isSubscriptionExpired,
+  syncExpiredVendorSubscription,
+} from "../services/vendor-limit.service.js";
 
 function bearerToken(header: string | undefined): string | null {
   if (!header) return null;
@@ -43,6 +47,22 @@ export async function requireAuth(
       throw new AppError(403, "USER_BLOCKED", "This account has been blocked.");
     }
 
+    let subscriptionPlan = user.subscriptionPlan;
+    let subscriptionExpiresAt = user.subscriptionExpiresAt ?? null;
+
+    if (
+      isSubscriptionExpired({
+        role: user.role,
+        subscriptionPlan,
+        subscriptionExpiresAt,
+      }) ||
+      (user.role !== "vendor" && (subscriptionPlan !== "free" || subscriptionExpiresAt !== null))
+    ) {
+      const synced = await syncExpiredVendorSubscription(user._id);
+      subscriptionPlan = synced.subscriptionPlan;
+      subscriptionExpiresAt = synced.subscriptionExpiresAt;
+    }
+
     req.user = {
       id: String(user._id),
       email: user.email,
@@ -51,8 +71,8 @@ export async function requireAuth(
       isBlocked: user.isBlocked,
       businessName: user.businessName ?? null,
       location: user.location ?? null,
-      subscriptionPlan: user.subscriptionPlan,
-      subscriptionExpiresAt: user.subscriptionExpiresAt ?? null,
+      subscriptionPlan,
+      subscriptionExpiresAt,
     };
 
     next();

@@ -8,6 +8,12 @@ import {
 import { AppError } from "../lib/errors.js";
 import { MenuItemModel } from "../models/menu-item.model.js";
 import { UserModel } from "../models/user.model.js";
+import {
+  isPremiumVendor,
+  isSubscriptionExpired,
+  syncExpiredVendorSubscription,
+  syncExpiredVendorSubscriptions,
+} from "./vendor-limit.service.js";
 
 const objectIdString = z
   .string()
@@ -29,6 +35,7 @@ export interface MenuVendorSummary {
   id: string;
   name: string;
   location: string | null;
+  isPremium: boolean;
 }
 
 export interface PublicMenuItem {
@@ -74,7 +81,7 @@ export async function listPublicMenu(query: MenuListQuery): Promise<MenuListResu
     role: "vendor",
     isBlocked: { $ne: true },
   })
-    .select("_id name businessName location")
+    .select("_id name businessName location isBlocked subscriptionPlan subscriptionExpiresAt")
     .lean();
 
   const vendorIds = vendors.map((vendor) => vendor._id);
@@ -92,6 +99,35 @@ export async function listPublicMenu(query: MenuListQuery): Promise<MenuListResu
     };
   }
 
+  const now = new Date();
+  const expiredVendorIds = vendors
+    .filter((vendor) =>
+      isSubscriptionExpired(
+        {
+          role: "vendor",
+          subscriptionPlan: vendor.subscriptionPlan ?? "free",
+          subscriptionExpiresAt: vendor.subscriptionExpiresAt ?? null,
+        },
+        now,
+      ),
+    )
+    .map((vendor) => vendor._id);
+
+  const syncedByVendorId =
+    expiredVendorIds.length > 0
+      ? await syncExpiredVendorSubscriptions(expiredVendorIds, now)
+      : null;
+
+  const normalizedVendors = vendors.map((vendor) => {
+    const synced = syncedByVendorId?.get(String(vendor._id));
+    if (!synced) return vendor;
+    return {
+      ...vendor,
+      subscriptionPlan: synced.subscriptionPlan,
+      subscriptionExpiresAt: synced.subscriptionExpiresAt,
+    };
+  });
+
   const itemFilter: Record<string, unknown> = {
     vendorId: { $in: vendorIds },
     approvalStatus: "approved",
@@ -103,7 +139,7 @@ export async function listPublicMenu(query: MenuListQuery): Promise<MenuListResu
   }
   if (query.location) {
     const locationRegex = new RegExp(escapeRegex(query.location), "i");
-    const matchingVendorIds = vendors
+    const matchingVendorIds = normalizedVendors
       .filter((vendor) => typeof vendor.location === "string" && locationRegex.test(vendor.location))
       .map((vendor) => vendor._id);
 
@@ -124,7 +160,7 @@ export async function listPublicMenu(query: MenuListQuery): Promise<MenuListResu
       .lean(),
   ]);
 
-  const vendorById = new Map(vendors.map((vendor) => [String(vendor._id), vendor]));
+  const vendorById = new Map(normalizedVendors.map((vendor) => [String(vendor._id), vendor]));
   const totalPages = total === 0 ? 0 : Math.ceil(total / query.limit);
 
   return {
@@ -132,6 +168,15 @@ export async function listPublicMenu(query: MenuListQuery): Promise<MenuListResu
       const vendor = vendorById.get(String(item.vendorId));
       if (!vendor) return [];
       const effectiveLocation = item.location?.trim() ? item.location : (vendor.location ?? null);
+      const isPremium = isPremiumVendor(
+        {
+          role: "vendor",
+          isBlocked: Boolean(vendor.isBlocked),
+          subscriptionPlan: vendor.subscriptionPlan ?? "free",
+          subscriptionExpiresAt: vendor.subscriptionExpiresAt ?? null,
+        },
+        now,
+      );
       return [
         {
           id: String(item._id),
@@ -146,6 +191,7 @@ export async function listPublicMenu(query: MenuListQuery): Promise<MenuListResu
             id: String(vendor._id),
             name: vendor.businessName ?? vendor.name,
             location: vendor.location ?? null,
+            isPremium,
           },
         },
       ];
@@ -181,12 +227,50 @@ export async function getPublicMenuItem(itemId: string): Promise<PublicMenuItem>
     role: "vendor",
     isBlocked: { $ne: true },
   })
-    .select("_id name businessName location")
+    .select("_id name businessName location isBlocked subscriptionPlan subscriptionExpiresAt")
     .lean();
 
   if (!vendor) {
     throw new AppError(404, "ITEM_NOT_FOUND", "The menu item is not available.");
   }
+
+  const now = new Date();
+  let effectivePlan = vendor.subscriptionPlan ?? "free";
+  let effectiveExpiresAt = vendor.subscriptionExpiresAt ?? null;
+  if (
+    isSubscriptionExpired(
+      {
+        role: "vendor",
+        subscriptionPlan: effectivePlan,
+        subscriptionExpiresAt: effectiveExpiresAt,
+      },
+      now,
+    )
+  ) {
+    const synced = await syncExpiredVendorSubscription(vendor._id, now);
+    effectivePlan = synced.subscriptionPlan;
+    effectiveExpiresAt = synced.subscriptionExpiresAt;
+    if (synced.deactivatedCount > 0) {
+      const stillAvailable = await MenuItemModel.exists({
+        _id: item._id,
+        approvalStatus: "approved",
+        isAvailable: true,
+      });
+      if (!stillAvailable) {
+        throw new AppError(404, "ITEM_NOT_FOUND", "The menu item is not available.");
+      }
+    }
+  }
+
+  const isPremium = isPremiumVendor(
+    {
+      role: "vendor",
+      isBlocked: Boolean(vendor.isBlocked),
+      subscriptionPlan: effectivePlan,
+      subscriptionExpiresAt: effectiveExpiresAt,
+    },
+    now,
+  );
 
   const effectiveLocation = item.location?.trim() ? item.location : (vendor.location ?? null);
 
@@ -203,6 +287,7 @@ export async function getPublicMenuItem(itemId: string): Promise<PublicMenuItem>
       id: String(vendor._id),
       name: vendor.businessName ?? vendor.name,
       location: vendor.location ?? null,
+      isPremium,
     },
   };
 }

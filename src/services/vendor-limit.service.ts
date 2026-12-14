@@ -1,5 +1,9 @@
-import mongoose, { type ClientSession, type Types } from "mongoose";
-import { FREE_ACTIVE_ITEM_LIMIT, type UserRole } from "../config/constants.js";
+import mongoose, { isValidObjectId, type ClientSession, type Types } from "mongoose";
+import {
+  FREE_ACTIVE_ITEM_LIMIT,
+  type SubscriptionPlan,
+  type UserRole,
+} from "../config/constants.js";
 import { AppError, VendorLimitError } from "../lib/errors.js";
 import { MenuItemModel, type MenuItemDocument } from "../models/menu-item.model.js";
 import { UserModel, type User } from "../models/user.model.js";
@@ -13,10 +17,28 @@ interface VendorPlanFields {
   subscriptionExpiresAt: Date | null;
 }
 
+export interface SyncSubscriptionResult {
+  downgraded: boolean;
+  deactivatedCount: number;
+  subscriptionPlan: SubscriptionPlan;
+  subscriptionExpiresAt: Date | null;
+}
+
 export function isPremiumVendor(vendor: VendorPlanFields, now = new Date()): boolean {
-  if (vendor.role !== "vendor" || vendor.subscriptionPlan !== "premium") return false;
+  if (vendor.isBlocked || vendor.role !== "vendor" || vendor.subscriptionPlan !== "premium") {
+    return false;
+  }
   if (!vendor.subscriptionExpiresAt) return true;
-  return vendor.subscriptionExpiresAt.getTime() > now.getTime();
+  return new Date(vendor.subscriptionExpiresAt).getTime() > now.getTime();
+}
+
+export function isSubscriptionExpired(
+  vendor: Pick<VendorPlanFields, "role" | "subscriptionPlan" | "subscriptionExpiresAt">,
+  now = new Date(),
+): boolean {
+  if (vendor.role !== "vendor" || vendor.subscriptionPlan !== "premium") return false;
+  if (!vendor.subscriptionExpiresAt) return false;
+  return new Date(vendor.subscriptionExpiresAt).getTime() <= now.getTime();
 }
 
 /**
@@ -77,6 +99,164 @@ export async function getActiveItemCount(vendorId: ObjectIdLike): Promise<number
   });
 }
 
+async function enforceFreeLimitInSession(
+  vendorId: ObjectIdLike,
+  session: ClientSession,
+): Promise<number> {
+  const activeItems = await MenuItemModel.find({
+    vendorId,
+    approvalStatus: "approved",
+    isAvailable: true,
+  })
+    .sort({ approvedAt: -1, createdAt: -1, _id: -1 })
+    .session(session);
+
+  if (activeItems.length <= FREE_ACTIVE_ITEM_LIMIT) {
+    return 0;
+  }
+
+  const excessIds = activeItems.slice(FREE_ACTIVE_ITEM_LIMIT).map((item) => item._id);
+  const updateResult = await MenuItemModel.updateMany(
+    { _id: { $in: excessIds } },
+    { $set: { isAvailable: false } },
+    { session },
+  );
+  return updateResult.modifiedCount;
+}
+
+/**
+ * Concurrency-safe check that downgrades an expired Premium vendor (or any
+ * non-vendor carrying Premium flags) to Free and trims active items back to
+ * the three most recently approved entries inside a single transaction.
+ */
+export async function syncExpiredVendorSubscription(
+  vendorId: ObjectIdLike,
+  now = new Date(),
+): Promise<SyncSubscriptionResult> {
+  if (!isValidObjectId(vendorId)) {
+    return {
+      downgraded: false,
+      deactivatedCount: 0,
+      subscriptionPlan: "free",
+      subscriptionExpiresAt: null,
+    };
+  }
+
+  const session = await mongoose.startSession();
+  let output: SyncSubscriptionResult = {
+    downgraded: false,
+    deactivatedCount: 0,
+    subscriptionPlan: "free",
+    subscriptionExpiresAt: null,
+  };
+
+  try {
+    await session.withTransaction(async () => {
+      const user = await UserModel.findById(vendorId)
+        .select("role isBlocked subscriptionPlan subscriptionExpiresAt")
+        .session(session)
+        .lean();
+
+      if (!user) {
+        output = {
+          downgraded: false,
+          deactivatedCount: 0,
+          subscriptionPlan: "free",
+          subscriptionExpiresAt: null,
+        };
+        return;
+      }
+
+      if (user.role !== "vendor") {
+        if (user.subscriptionPlan !== "free" || user.subscriptionExpiresAt) {
+          const cleared = await UserModel.updateOne(
+            { _id: vendorId, role: { $ne: "vendor" } },
+            {
+              $set: {
+                subscriptionPlan: "free",
+                subscriptionExpiresAt: null,
+                stripeSubscriptionId: null,
+              },
+            },
+            { session },
+          );
+          output = {
+            downgraded: cleared.modifiedCount > 0,
+            deactivatedCount: 0,
+            subscriptionPlan: "free",
+            subscriptionExpiresAt: null,
+          };
+          return;
+        }
+        output = {
+          downgraded: false,
+          deactivatedCount: 0,
+          subscriptionPlan: "free",
+          subscriptionExpiresAt: null,
+        };
+        return;
+      }
+
+      if (
+        user.subscriptionPlan === "premium" &&
+        user.subscriptionExpiresAt &&
+        new Date(user.subscriptionExpiresAt).getTime() <= now.getTime()
+      ) {
+        const updated = await UserModel.findOneAndUpdate(
+          {
+            _id: vendorId,
+            role: "vendor",
+            subscriptionPlan: "premium",
+            subscriptionExpiresAt: { $ne: null, $lte: now },
+          },
+          {
+            $set: {
+              subscriptionPlan: "free",
+              subscriptionExpiresAt: null,
+              stripeSubscriptionId: null,
+            },
+          },
+          { session, returnDocument: "after" },
+        ).lean();
+
+        if (updated) {
+          const deactivatedCount = await enforceFreeLimitInSession(vendorId, session);
+          output = {
+            downgraded: true,
+            deactivatedCount,
+            subscriptionPlan: "free",
+            subscriptionExpiresAt: null,
+          };
+          return;
+        }
+      }
+
+      output = {
+        downgraded: false,
+        deactivatedCount: 0,
+        subscriptionPlan: user.subscriptionPlan ?? "free",
+        subscriptionExpiresAt: user.subscriptionExpiresAt ? new Date(user.subscriptionExpiresAt) : null,
+      };
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  return output;
+}
+
+export async function syncExpiredVendorSubscriptions(
+  vendorIds: ObjectIdLike[],
+  now = new Date(),
+): Promise<Map<string, SyncSubscriptionResult>> {
+  const uniqueIds = [...new Set(vendorIds.map((id) => String(id)).filter((id) => isValidObjectId(id)))];
+  const results = new Map<string, SyncSubscriptionResult>();
+  for (const id of uniqueIds) {
+    results.set(id, await syncExpiredVendorSubscription(id, now));
+  }
+  return results;
+}
+
 /**
  * Admin approval is always allowed. For Free vendors, a fourth approved item
  * is stored as approved + inactive instead of rejecting the approval.
@@ -85,6 +265,13 @@ export async function approveMenuItem(
   itemId: ObjectIdLike,
   adminId: ObjectIdLike,
 ): Promise<MenuItemDocument> {
+  const precheck = await MenuItemModel.findById(itemId)
+    .select("vendorId approvalStatus")
+    .lean();
+  if (precheck && precheck.approvalStatus !== "approved") {
+    await syncExpiredVendorSubscription(precheck.vendorId);
+  }
+
   const session = await mongoose.startSession();
   let result: MenuItemDocument | null = null;
 
@@ -142,6 +329,14 @@ export async function setMenuItemAvailability(options: {
   isAvailable: boolean;
 }): Promise<MenuItemDocument> {
   const { itemId, vendorId, isAvailable } = options;
+
+  // Commit any expired subscription downgrade before entering the availability
+  // transaction so throwing VendorLimitError (409) never rolls back the trim.
+  const precheck = await MenuItemModel.exists({ _id: itemId, vendorId });
+  if (precheck) {
+    await syncExpiredVendorSubscription(vendorId);
+  }
+
   const session = await mongoose.startSession();
   let result: MenuItemDocument | null = null;
 
@@ -190,6 +385,14 @@ export async function setMenuItemStatusByAdmin(options: {
   reason?: string;
 }): Promise<MenuItemDocument> {
   const { itemId, adminId, status, reason } = options;
+
+  if (status === "approved") {
+    const precheck = await MenuItemModel.findById(itemId).select("vendorId").lean();
+    if (precheck) {
+      await syncExpiredVendorSubscription(precheck.vendorId);
+    }
+  }
+
   const session = await mongoose.startSession();
   let result: MenuItemDocument | null = null;
 
@@ -268,29 +471,7 @@ export async function enforceFreeLimitOnDowngrade(vendorId: ObjectIdLike): Promi
       }
 
       await lockVendor(vendorId, session);
-      const activeItems = await MenuItemModel.find({
-        vendorId,
-        approvalStatus: "approved",
-        isAvailable: true,
-      })
-        .sort({ approvedAt: -1, createdAt: -1, _id: -1 })
-        .session(session);
-
-      if (activeItems.length <= FREE_ACTIVE_ITEM_LIMIT) {
-        deactivated = 0;
-        return;
-      }
-
-      const excessIds = activeItems
-        .slice(FREE_ACTIVE_ITEM_LIMIT)
-        .map((item) => item._id);
-
-      const updateResult = await MenuItemModel.updateMany(
-        { _id: { $in: excessIds } },
-        { $set: { isAvailable: false } },
-        { session },
-      );
-      deactivated = updateResult.modifiedCount;
+      deactivated = await enforceFreeLimitInSession(vendorId, session);
     });
   } finally {
     await session.endSession();

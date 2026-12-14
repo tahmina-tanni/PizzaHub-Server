@@ -5,7 +5,7 @@ import { AppError } from "../lib/errors.js";
 import { MenuItemModel } from "../models/menu-item.model.js";
 import { OrderModel } from "../models/order.model.js";
 import { UserModel } from "../models/user.model.js";
-import { isPremiumVendor } from "./vendor-limit.service.js";
+import { isPremiumVendor, syncExpiredVendorSubscription } from "./vendor-limit.service.js";
 
 export interface VendorOverviewCounts {
   total: number;
@@ -54,8 +54,10 @@ function formatUtcDay(date: Date): string {
 export async function getVendorOverview(vendorId: string): Promise<VendorOverview> {
   const vendorObjectId = new Types.ObjectId(vendorId);
 
+  await syncExpiredVendorSubscription(vendorObjectId);
+
   const vendor = await UserModel.findOne({ _id: vendorObjectId, role: "vendor" })
-    .select("subscriptionPlan subscriptionExpiresAt")
+    .select("isBlocked subscriptionPlan subscriptionExpiresAt")
     .lean();
 
   if (!vendor) {
@@ -127,7 +129,7 @@ export async function getVendorOverview(vendorId: string): Promise<VendorOvervie
   const subscriptionExpiresAt = vendor.subscriptionExpiresAt ?? null;
   const isPremium = isPremiumVendor({
     role: "vendor",
-    isBlocked: false,
+    isBlocked: Boolean(vendor.isBlocked),
     subscriptionPlan: vendor.subscriptionPlan,
     subscriptionExpiresAt,
   });

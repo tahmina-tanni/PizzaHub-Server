@@ -3,6 +3,10 @@ import { z } from "zod";
 import type { SubscriptionPlan, UserRole } from "../config/constants.js";
 import { AppError } from "../lib/errors.js";
 import { UserModel } from "../models/user.model.js";
+import {
+  isSubscriptionExpired,
+  syncExpiredVendorSubscriptions,
+} from "./vendor-limit.service.js";
 
 export const adminUserListQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
@@ -116,8 +120,38 @@ export async function listAdminUsers(query: AdminUserListQuery): Promise<AdminUs
 
   const totalPages = total === 0 ? 0 : Math.ceil(total / query.limit);
 
+  const now = new Date();
+  const staleIds = users
+    .filter(
+      (user) =>
+        isSubscriptionExpired(
+          {
+            role: user.role,
+            subscriptionPlan: user.subscriptionPlan ?? "free",
+            subscriptionExpiresAt: user.subscriptionExpiresAt ?? null,
+          },
+          now,
+        ) ||
+        (user.role !== "vendor" &&
+          ((user.subscriptionPlan ?? "free") !== "free" || user.subscriptionExpiresAt != null)),
+    )
+    .map((user) => String(user._id));
+
+  const synced =
+    staleIds.length > 0 ? await syncExpiredVendorSubscriptions(staleIds, now) : null;
+
   return {
-    users: users.map(serializeAdminUser),
+    users: users.map((user) => {
+      const update = synced?.get(String(user._id));
+      const normalized = update
+        ? {
+            ...user,
+            subscriptionPlan: update.subscriptionPlan,
+            subscriptionExpiresAt: update.subscriptionExpiresAt,
+          }
+        : user;
+      return serializeAdminUser(normalized);
+    }),
     counts: { all, customer, vendor, admin, blocked },
     pagination: {
       page: query.page,

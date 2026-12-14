@@ -8,6 +8,7 @@ import {
   type MenuCategory,
 } from "../src/config/constants.js";
 import { MenuItemModel } from "../src/models/menu-item.model.js";
+import { UserModel } from "../src/models/user.model.js";
 import { clearBusinessData, startTestDatabase, stopTestDatabase } from "./helpers/database.js";
 import {
   createAuthAccount,
@@ -66,6 +67,7 @@ describe("Public menu browsing", () => {
       id: String(activeVendor._id),
       name: "Active Kitchen",
       location: "Dhaka",
+      isPremium: false,
     });
     expect(response.body.pagination.total).toBe(1);
   });
@@ -362,5 +364,102 @@ describe("Public menu browsing", () => {
 
     const current = await createMenuItem(vendor._id, { category: "beverages-desserts" });
     expect(current.category).toBe("beverages-desserts");
+  });
+
+  it("exposes vendor isPremium status and downgrades expired Premium vendors on public reads", async () => {
+    const activePremiumVendor = await createBusinessUser({
+      role: "vendor",
+      businessName: "Crown Oven",
+      location: "Dhaka",
+      plan: "premium",
+    });
+    await UserModel.updateOne(
+      { _id: activePremiumVendor._id },
+      { $set: { subscriptionExpiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) } },
+    );
+
+    const expiredVendor = await createBusinessUser({
+      role: "vendor",
+      businessName: "Expired Oven",
+      location: "Dhaka",
+      plan: "premium",
+    });
+    await UserModel.updateOne(
+      { _id: expiredVendor._id },
+      { $set: { subscriptionExpiresAt: new Date(Date.now() - 60_000) } },
+    );
+
+    const blockedPremiumVendor = await createBusinessUser({
+      role: "vendor",
+      businessName: "Blocked Crown",
+      location: "Dhaka",
+      isBlocked: true,
+      plan: "premium",
+    });
+    await UserModel.updateOne(
+      { _id: blockedPremiumVendor._id },
+      { $set: { subscriptionExpiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) } },
+    );
+
+    const premiumItem = await createMenuItem(activePremiumVendor._id, {
+      name: "Royal Truffle Pie",
+    });
+
+    const expiredItems = [];
+    for (let index = 0; index < 5; index += 1) {
+      const created = await MenuItemModel.create({
+        vendorId: expiredVendor._id,
+        name: `Expired Pie ${index}`,
+        description: "Test expired vendor item",
+        price: 500 + index,
+        category: "classic-pizza",
+        imageUrl: "https://example.com/pizza.png",
+        approvalStatus: "approved",
+        isAvailable: true,
+        approvedAt: new Date(Date.UTC(2026, 0, index + 1)),
+      });
+      expiredItems.push(created);
+    }
+
+    await createMenuItem(blockedPremiumVendor._id, { name: "Blocked Crown Pie" });
+
+    const customer = await createAuthAccount(server, { role: "customer" });
+
+    const publicList = await request(server).get("/api/menu").expect(200);
+    const returnedNames = publicList.body.items.map((item: { name: string }) => item.name);
+    expect(returnedNames).toContain("Royal Truffle Pie");
+    expect(returnedNames).not.toContain("Blocked Crown Pie");
+    // Only the 3 newest active items remain for the expired vendor + 1 active premium item = 4 total.
+    expect(publicList.body.items).toHaveLength(4);
+    expect(returnedNames).not.toContain("Expired Pie 0");
+    expect(returnedNames).not.toContain("Expired Pie 1");
+    expect(returnedNames).toContain("Expired Pie 2");
+    expect(returnedNames).toContain("Expired Pie 3");
+    expect(returnedNames).toContain("Expired Pie 4");
+
+    const crownEntry = publicList.body.items.find(
+      (item: { name: string }) => item.name === "Royal Truffle Pie",
+    );
+    const expiredEntry = publicList.body.items.find(
+      (item: { name: string }) => item.name === "Expired Pie 4",
+    );
+    expect(crownEntry.vendor.isPremium).toBe(true);
+    expect(expiredEntry.vendor.isPremium).toBe(false);
+
+    const reloadedExpired = await UserModel.findById(expiredVendor._id).lean();
+    expect(reloadedExpired?.subscriptionPlan).toBe("free");
+    expect(reloadedExpired?.subscriptionExpiresAt).toBeNull();
+
+    const detail = await request(server)
+      .get(`/api/menu/${premiumItem._id}`)
+      .set("Authorization", `Bearer ${customer.token}`)
+      .expect(200);
+    expect(detail.body.item.vendor.isPremium).toBe(true);
+
+    // Deactivated excess item from expired vendor is no longer publicly fetchable.
+    await request(server)
+      .get(`/api/menu/${expiredItems[0]!._id}`)
+      .set("Authorization", `Bearer ${customer.token}`)
+      .expect(404);
   });
 });
