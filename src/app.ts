@@ -13,6 +13,7 @@ import { menuRouter } from "./routes/menu.routes.js";
 import { orderRouter } from "./routes/orders.routes.js";
 import { profileRouter } from "./routes/profile.routes.js";
 import { vendorRouter } from "./routes/vendor.routes.js";
+import { webhookRouter } from "./routes/webhook.routes.js";
 
 type NodeHandler = ReturnType<typeof toNodeHandler>;
 
@@ -58,11 +59,12 @@ export function createApp(): express.Express {
     }),
   );
 
-  // Better Auth must receive the raw request stream, so it is mounted
-  // before express.json().
+  // Better Auth and Stripe webhooks both need untouched request streams, so
+  // both are mounted before express.json().
   app.all("/api/auth/*splat", (req: Request, res: Response, next: NextFunction) => {
     void getNodeHandler()(req, res).catch(next);
   });
+  app.use("/api/webhooks", webhookRouter);
 
   app.use(express.json({ limit: "1mb" }));
 

@@ -99,7 +99,7 @@ export async function getActiveItemCount(vendorId: ObjectIdLike): Promise<number
   });
 }
 
-async function enforceFreeLimitInSession(
+export async function enforceFreeLimitInSession(
   vendorId: ObjectIdLike,
   session: ClientSession,
 ): Promise<number> {
