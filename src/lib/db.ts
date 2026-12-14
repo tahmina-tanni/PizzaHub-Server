@@ -3,15 +3,25 @@ import type { Db, MongoClient } from "mongodb";
 import { env } from "../config/env.js";
 
 let connected = false;
+let connectPromise: Promise<void> | null = null;
 
 export async function connectDatabase(uri: string = env.MONGODB_URI): Promise<void> {
-  if (connected) return;
+  if (connected && mongoose.connection.readyState === 1) return;
+  if (connectPromise) return connectPromise;
 
-  mongoose.set("strictQuery", true);
-  await mongoose.connect(uri, {
-    serverSelectionTimeoutMS: 10_000,
-  });
-  connected = true;
+  connectPromise = (async () => {
+    try {
+      mongoose.set("strictQuery", true);
+      await mongoose.connect(uri, {
+        serverSelectionTimeoutMS: 10_000,
+      });
+      connected = true;
+    } finally {
+      connectPromise = null;
+    }
+  })();
+
+  return connectPromise;
 }
 
 export async function disconnectDatabase(): Promise<void> {

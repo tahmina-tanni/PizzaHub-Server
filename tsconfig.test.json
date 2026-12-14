@@ -6,6 +6,6 @@
     "noEmit": true,
     "types": ["node", "vitest"]
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"],
+  "include": ["src/**/*.ts", "tests/**/*.ts", "api/**/*.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "dist", "dist-test"]
 }
