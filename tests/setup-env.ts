@@ -12,3 +12,6 @@ process.env.GOOGLE_CLIENT_SECRET = "";
 process.env.ADMIN_EMAIL = "";
 process.env.ADMIN_PASSWORD = "";
 process.env.ADMIN_NAME = "";
+process.env.STRIPE_SECRET_KEY = "";
+process.env.STRIPE_WEBHOOK_SECRET = "";
+process.env.STRIPE_PREMIUM_PRICE_ID = "";

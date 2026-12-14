@@ -26,6 +26,8 @@ export interface User {
   location: string | null;
   subscriptionPlan: SubscriptionPlan;
   subscriptionExpiresAt: Date | null;
+  stripeCustomerId?: string | null;
+  stripeSubscriptionId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,6 +46,8 @@ const UserSchema = new Schema<User>(
     location: { type: String, default: null, trim: true },
     subscriptionPlan: { type: String, enum: SUBSCRIPTION_PLANS, default: "free" },
     subscriptionExpiresAt: { type: Date, default: null },
+    stripeCustomerId: { type: String, default: null, trim: true },
+    stripeSubscriptionId: { type: String, default: null, trim: true },
   },
   {
     collection: "users",

@@ -16,14 +16,22 @@ export interface Transaction {
   amount: number;
   currency: string;
   status: TransactionStatus;
-  stripeSessionId: string | null;
+  stripeSessionId?: string | null;
   stripePaymentIntentId: string | null;
+  stripeSubscriptionId?: string | null;
+  stripeEventId?: string | null;
   paidAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
 export type TransactionDocument = HydratedDocument<Transaction>;
+
+function omitEmptyStripeId(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
 
 const TransactionSchema = new Schema<Transaction>(
   {
@@ -33,13 +41,21 @@ const TransactionSchema = new Schema<Transaction>(
     amount: { type: Number, required: true, min: 0 },
     currency: { type: String, default: DEFAULT_CURRENCY, uppercase: true, trim: true },
     status: { type: String, enum: TRANSACTION_STATUSES, default: "pending", index: true },
-    stripeSessionId: { type: String, default: null, unique: true, sparse: true },
+    // Omit nullish values so MongoDB's existing sparse unique index ignores rows
+    // created before a Stripe Checkout Session ID is assigned.
+    stripeSessionId: { type: String, unique: true, sparse: true, set: omitEmptyStripeId },
     stripePaymentIntentId: { type: String, default: null },
+    stripeSubscriptionId: { type: String, default: null },
+    stripeEventId: { type: String, set: omitEmptyStripeId },
     paidAt: { type: Date, default: null },
   },
   { collection: "transactions", timestamps: true },
 );
 
 TransactionSchema.index({ vendorId: 1, createdAt: -1 });
+TransactionSchema.index(
+  { stripeEventId: 1 },
+  { unique: true, partialFilterExpression: { stripeEventId: { $type: "string" } } },
+);
 
 export const TransactionModel = model<Transaction>("Transaction", TransactionSchema);

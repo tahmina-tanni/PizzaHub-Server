@@ -34,30 +34,38 @@ const envSchema = z.object({
   ADMIN_NAME: optionalString,
 
   IMGBB_API_KEY: optionalString,
+
+  STRIPE_SECRET_KEY: optionalString,
+  STRIPE_WEBHOOK_SECRET: optionalString,
+  STRIPE_PREMIUM_PRICE_ID: optionalString,
 });
 
-const parsed = envSchema.safeParse(process.env);
+export function parseEnv(source: Record<string, string | undefined> = process.env) {
+  const parsed = envSchema.safeParse(source);
 
-if (!parsed.success) {
-  const details = parsed.error.issues
-    .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
-    .join("\n");
-  throw new Error(`Invalid environment configuration:\n${details}`);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+      .join("\n");
+    throw new Error(`Invalid environment configuration:\n${details}`);
+  }
+
+  const raw = parsed.data;
+
+  return {
+    ...raw,
+    isProduction: raw.NODE_ENV === "production",
+    isTest: raw.NODE_ENV === "test",
+    trustedOrigins: [
+      raw.CLIENT_URL,
+      raw.BETTER_AUTH_URL,
+      ...(raw.BETTER_AUTH_TRUSTED_ORIGINS
+        ? raw.BETTER_AUTH_TRUSTED_ORIGINS.split(",").map((origin) => origin.trim())
+        : []),
+    ].filter(Boolean),
+  } as const;
 }
 
-const raw = parsed.data;
-
-export const env = {
-  ...raw,
-  isProduction: raw.NODE_ENV === "production",
-  isTest: raw.NODE_ENV === "test",
-  trustedOrigins: [
-    raw.CLIENT_URL,
-    raw.BETTER_AUTH_URL,
-    ...(raw.BETTER_AUTH_TRUSTED_ORIGINS
-      ? raw.BETTER_AUTH_TRUSTED_ORIGINS.split(",").map((origin) => origin.trim())
-      : []),
-  ].filter(Boolean),
-} as const;
+export const env = parseEnv(process.env);
 
 export type Env = typeof env;
