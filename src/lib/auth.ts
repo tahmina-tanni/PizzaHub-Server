@@ -8,6 +8,17 @@ import { buildCookieSettings } from "./cookies.js";
 
 type AuthInstance = ReturnType<typeof betterAuth>;
 
+/**
+ * Where Better Auth sends the browser for OAuth failures it cannot route to
+ * the per-request `errorCallbackURL` (for example a missing or mismatched
+ * OAuth state) and for its own `/api/auth/error` page. Better Auth appends
+ * `&error=<code>`; the login page shows a friendly message for `error=oauth`.
+ * No `returnTo` is carried, so the next sign-in falls back to /dashboard.
+ */
+export function buildAuthErrorURL(clientUrl: string): string {
+  return `${clientUrl.replace(/\/+$/, "")}/login?error=oauth`;
+}
+
 let authInstance: AuthInstance | null = null;
 
 export function getAuth(): AuthInstance {
@@ -26,6 +37,9 @@ export function getAuth(): AuthInstance {
     baseURL: env.BETTER_AUTH_URL,
     secret: env.BETTER_AUTH_SECRET,
     trustedOrigins,
+    onAPIError: {
+      errorURL: buildAuthErrorURL(env.CLIENT_URL),
+    },
     database: mongodbAdapter(db, {
       client,
       usePlural: true,

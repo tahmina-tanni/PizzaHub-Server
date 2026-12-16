@@ -74,6 +74,45 @@ describe("Phase 6: Admin overview, user management, menu moderation, and read-on
     }
   });
 
+  it("prevents an admin from blocking another admin, but still allows unblocking one", async () => {
+    const admin = await createAuthAccount(server, { role: "admin", name: "Chief Admin" });
+    const otherAdmin = await createAuthAccount(server, { role: "admin", name: "Second Admin" });
+
+    const blockOther = await request(server)
+      .patch(`/api/admin/users/${otherAdmin.id}/block`)
+      .set("Authorization", `Bearer ${admin.token}`)
+      .send({ isBlocked: true })
+      .expect(403);
+    expect(blockOther.body.error.code).toBe("CANNOT_BLOCK_ADMIN");
+
+    const stillActive = await UserModel.findById(otherAdmin.id).lean();
+    expect(stillActive?.isBlocked).not.toBe(true);
+    expect(stillActive?.role).toBe("admin");
+
+    // The other admin keeps full access.
+    await request(server)
+      .get("/api/admin/overview")
+      .set("Authorization", `Bearer ${otherAdmin.token}`)
+      .expect(200);
+
+    // An admin who was blocked before this rule existed can still be restored.
+    await UserModel.updateOne({ _id: otherAdmin.id }, { $set: { isBlocked: true } });
+    const unblock = await request(server)
+      .patch(`/api/admin/users/${otherAdmin.id}/block`)
+      .set("Authorization", `Bearer ${admin.token}`)
+      .send({ isBlocked: false })
+      .expect(200);
+    expect(unblock.body.user.isBlocked).toBe(false);
+
+    // Unknown users are still reported as not found.
+    const missing = await request(server)
+      .patch(`/api/admin/users/${new Types.ObjectId().toString()}/block`)
+      .set("Authorization", `Bearer ${admin.token}`)
+      .send({ isBlocked: true })
+      .expect(404);
+    expect(missing.body.error.code).toBe("USER_NOT_FOUND");
+  });
+
   it("lists users with search/role/status filters, blocks/unblocks users, and prevents self-block", async () => {
     const admin = await createAuthAccount(server, { role: "admin", name: "Chief Admin" });
     const vendor = await createAuthAccount(server, {

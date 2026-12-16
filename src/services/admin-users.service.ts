@@ -181,8 +181,12 @@ export async function setAdminUserBlocked(
     );
   }
 
-  const updated = await UserModel.findByIdAndUpdate(
-    targetUserId,
+  // Administrator accounts can never be blocked by another administrator.
+  // The role condition is part of the update filter so a concurrent promotion
+  // cannot slip through. Unblocking stays allowed so a previously blocked
+  // administrator can still be restored.
+  const updated = await UserModel.findOneAndUpdate(
+    isBlocked ? { _id: targetUserId, role: { $ne: "admin" } } : { _id: targetUserId },
     { $set: { isBlocked } },
     { returnDocument: "after" },
   )
@@ -190,6 +194,13 @@ export async function setAdminUserBlocked(
     .lean();
 
   if (!updated) {
+    if (isBlocked && (await UserModel.exists({ _id: targetUserId, role: "admin" }))) {
+      throw new AppError(
+        403,
+        "CANNOT_BLOCK_ADMIN",
+        "Administrator accounts cannot be blocked.",
+      );
+    }
     throw new AppError(404, "USER_NOT_FOUND", "The user account was not found.");
   }
 

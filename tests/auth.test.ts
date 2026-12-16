@@ -3,6 +3,7 @@ import express, { type Express } from "express";
 import request from "supertest";
 import type { Server } from "node:http";
 import { createApp } from "../src/app.js";
+import { buildAuthErrorURL } from "../src/lib/auth.js";
 import { buildCookieSettings, sessionCookieNames } from "../src/lib/cookies.js";
 import { errorHandler } from "../src/middleware/error-handler.js";
 import { requireAuth } from "../src/middleware/require-auth.js";
@@ -44,6 +45,30 @@ describe("Better Auth signup validation, JWT verification, and RBAC", () => {
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await stopTestDatabase();
+  });
+
+  it("sends OAuth failures without a per-request error URL to the client login page", async () => {
+    expect(buildAuthErrorURL("https://app.example.com/")).toBe(
+      "https://app.example.com/login?error=oauth",
+    );
+
+    // Callback without any OAuth state (e.g. expired or replayed link).
+    const callback = await request(server).get("/api/auth/callback/google").expect(302);
+    const callbackURL = new URL(callback.headers.location);
+    expect(callbackURL.origin).toBe(ORIGIN);
+    expect(callbackURL.pathname).toBe("/login");
+    expect(callbackURL.searchParams.getAll("error")).toEqual(["oauth", "state_not_found"]);
+
+    // Better Auth's own error page redirects there too instead of rendering HTML.
+    const errorPage = await request(server)
+      .get("/api/auth/error")
+      .query({ error: "state_mismatch" })
+      .expect(302);
+    const errorPageURL = new URL(errorPage.headers.location);
+    expect(errorPageURL.origin).toBe(ORIGIN);
+    expect(errorPageURL.pathname).toBe("/login");
+    expect(errorPageURL.searchParams.getAll("error")).toEqual(["oauth", "state_mismatch"]);
+    expect(errorPageURL.searchParams.has("returnTo")).toBe(false);
   });
 
   it("rejects passwords shorter than eight characters", async () => {
